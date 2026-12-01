@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Generate src/shared/bank.ts from ../content/bank.md (single source of truth).
+
+Usage (from app/):  python3 scripts/generate-bank.py
+
+Rules enforced here, not silently fixed:
+- exactly 160 cards, 80 REAL / 80 FAKE, 20 days x 8
+- all 160 names unique
+- split per day is 3, 4 or 5 real
+- difficulty order per day is 2 warm-up / 4 core / 2 boss
+- every description 8-14 words (fails loudly otherwise — polish bank.md, do not pad here)
+
+The generated file carries each card's verification status so the server
+can refuse to serve UNVERIFIED cards as verified content; see bank.ts.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BANK_MD = ROOT.parent / "content" / "bank.md"
+OUT = ROOT / "src" / "shared" / "bank.ts"
+
+DAY_RE = re.compile(r"^## Day (\d+)")
+ROW_RE = re.compile(
+    r"^\|\s*(\d+)\s*\|\s*(r/[A-Za-z0-9_]+)\s*\|\s*(REAL|FAKE)\s*\|\s*(warm-up|core|boss)\s*\|\s*(.+?)\s*\|\s*(VERIFIED-SEARCH|SEARCH-NO-HIT|UNVERIFIED)\s*\|$"
+)
+
+
+def word_count(text: str) -> int:
+    return len(text.split())
+
+
+def main() -> int:
+    days: dict[int, list[dict]] = {}
+    current_day: int | None = None
+    for line in BANK_MD.read_text(encoding="utf-8").splitlines():
+        day = DAY_RE.match(line)
+        if day:
+            current_day = int(day.group(1))
+            days[current_day] = []
+            continue
+        row = ROW_RE.match(line)
+        if row and current_day is not None:
+            _, name, real_fake, difficulty, description, verification = row.groups()
+            days[current_day].append(
+                {
+                    "name": name,
+                    "isReal": real_fake == "REAL",
+                    "difficulty": difficulty,
+                    "description": description,
+                    "verification": verification,
+                }
+            )
+
+    errors: list[str] = []
+    if sorted(days) != list(range(1, 21)):
+        errors.append(f"expected days 1-20, got {sorted(days)}")
+    names: set[str] = set()
+    total_real = 0
+    for day_no in range(1, 21):
+        cards = days.get(day_no, [])
+        if len(cards) != 8:
+            errors.append(f"day {day_no}: expected 8 cards, got {len(cards)}")
+            continue
+        real_count = sum(1 for c in cards if c["isReal"])
+        total_real += real_count
+        if real_count not in (3, 4, 5):
+            errors.append(f"day {day_no}: split {real_count} real, must be 3/4/5")
+        # DESIGN v2: in difficulty order — 2 warm-up, 4 core, 2 boss.
+        # (The v1 bank interleaved boss at #5; the content pass reordered
+        # those days to the strict slot order. Predictability of the last
+        # two slots is a known design trade-off, left as specified.)
+        want_order = ["warm-up", "warm-up", "core", "core", "core", "core", "boss", "boss"]
+        got_order = [c["difficulty"] for c in cards]
+        if got_order != want_order:
+            errors.append(f"day {day_no}: difficulty order {got_order}, want {want_order}")
+        for c in cards:
+            if c["name"] in names:
+                errors.append(f"duplicate name {c['name']}")
+            names.add(c["name"])
+            wc = word_count(c["description"])
+            if not 8 <= wc <= 14:
+                errors.append(
+                    f"day {day_no} {c['name']}: description is {wc} words, must be 8-14: "
+                    f"\"{c['description']}\""
+                )
+    if total_real != 80:
+        errors.append(f"total REAL is {total_real}, must be 80")
+    if len(names) != 160:
+        errors.append(f"total unique names is {len(names)}, must be 160")
+
+    if errors:
+        print(f"bank.md FAILED validation ({len(errors)} errors):", file=sys.stderr)
+        for e in errors:
+            print(f"  - {e}", file=sys.stderr)
+        return 1
+
+    all_days = [days[d] for d in range(1, 21)]
+    verified = sum(1 for d in all_days for c in d if c["verification"] == "VERIFIED-SEARCH")
+    no_hit = sum(1 for d in all_days for c in d if c["verification"] == "SEARCH-NO-HIT")
+    unverified = sum(1 for d in all_days for c in d if c["verification"] == "UNVERIFIED")
+    body = json.dumps(all_days, indent=2)
+    OUT.write_text(
+        "// GENERATED from ../content/bank.md — do not edit by hand.\n"
+        "// Regenerate with: python3 scripts/generate-bank.py\n"
+        "// Verification status is data, not a claim: VERIFIED-SEARCH means a web\n"
+        "// search named it as a subreddit; SEARCH-NO-HIT means an exact-name search\n"
+        "// returned nothing (NOT proof it does not exist); UNVERIFIED means not\n"
+        "// individually checked. Live Reddit verification is still required\n"
+        "// before submit, including a Dec 8 re-check.\n"
+        f"// Counts at generation: 160 cards, 80 REAL / 80 FAKE, "
+        f"{verified} VERIFIED-SEARCH, {no_hit} SEARCH-NO-HIT, {unverified} UNVERIFIED.\n"
+        "import type { BankCard } from './game.ts';\n\n"
+        f"export const BANK: BankCard[][] = {body};\n",
+        encoding="utf-8",
+    )
+    print(
+        f"OK: 160 cards, 80 REAL / 80 FAKE, {verified} VERIFIED-SEARCH, "
+        f"{no_hit} SEARCH-NO-HIT, {unverified} UNVERIFIED -> {OUT.relative_to(ROOT)}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
