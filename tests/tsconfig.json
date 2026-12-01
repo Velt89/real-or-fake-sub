@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "composite": false,
+    "noEmit": true,
+    "rootDir": "..",
+    "types": [
+      "node"
+    ]
+  },
+  "extends": "../tools/tsconfig.base.json",
+  "include": [
+    "./**/*",
+    "../src/shared/**/*"
+  ]
+}
