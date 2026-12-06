@@ -107,9 +107,10 @@ player commits all 8.
 - `src/server/routes/scheduler.ts` — daily post at 13:00 UTC cron
   (see `devvit.json`), one post per UTC day, pinned via postData so
   each post knows its date (today's post scores; older posts archive).
-  The scheduler stickies today's post (slot 2 — the Dec 1 demo post
-  keeps slot 1) and unstickies yesterday's daily post; sticky failures
-  never block the daily post.
+  The scheduler stickies today's post, highlights it first in the
+  Community Highlights carousel with the Dec 1 demo post second, and
+  unstickies yesterday's daily post; sticky/highlight failures never
+  block the daily post.
 - `src/shared/game.ts` — pure logic (daily set selection, seeded card
   order, scoring, streaks/badges, share grid/text, crowd %), unit-tested
   with plain node, no Devvit imports.

@@ -169,9 +169,17 @@ export const App = () => {
     if (outcome.result) {
       setSubmitError(null);
       setPhase({ name: 'revealing', result: outcome.result, step: 0 });
+    } else if (outcome.error?.includes('already played')) {
+      // The first submit landed server-side but its response was lost,
+      // so retrying can never succeed. Reload init and drop back to the
+      // derived first view, which lands the user on their summary.
+      await reload();
+      setSubmitError(null);
+      setPhase(null);
     } else {
       // Stay on the review screen with the calls intact; Retry resubmits
-      // the same 8.
+      // the same 8. (An expired practice set swaps Retry for a fresh
+      // practice round in the error box below — retrying it is futile.)
       setSubmitError(
         outcome.error ??
           'Could not submit — check your connection and try again.'
@@ -419,16 +427,35 @@ export const App = () => {
             <p className="font-bold text-gray-900 dark:text-white">
               {submitError}
             </p>
-            <p className="mt-1 text-sm text-gray-700 dark:text-gray-200">
-              Your 8 calls are saved here — try again when you are ready.
-            </p>
-            <button
-              className={`mt-2 cursor-pointer rounded-full bg-[#d93900] px-5 py-2 font-bold text-white disabled:opacity-50 ${FOCUS_RING}`}
-              disabled={submitting}
-              onClick={() => void submitReview()}
-            >
-              Retry
-            </button>
+            {submitError.includes('Practice set expired') ? (
+              <>
+                <p className="mt-1 text-sm text-gray-700 dark:text-gray-200">
+                  This practice set has expired, so these calls can no
+                  longer be scored. Start a fresh round instead.
+                </p>
+                <button
+                  className={`mt-2 cursor-pointer rounded-full bg-[#d93900] px-5 py-2 font-bold text-white disabled:opacity-50 ${FOCUS_RING}`}
+                  disabled={submitting}
+                  onClick={() => void startPractice()}
+                >
+                  Start a new practice round
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="mt-1 text-sm text-gray-700 dark:text-gray-200">
+                  Your 8 calls are saved here — try again when you are
+                  ready.
+                </p>
+                <button
+                  className={`mt-2 cursor-pointer rounded-full bg-[#d93900] px-5 py-2 font-bold text-white disabled:opacity-50 ${FOCUS_RING}`}
+                  disabled={submitting}
+                  onClick={() => void submitReview()}
+                >
+                  Retry
+                </button>
+              </>
+            )}
           </div>
         )}
         <button
