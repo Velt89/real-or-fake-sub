@@ -8,7 +8,7 @@ A daily game for Reddit, built for the **Reddit's Game of the Day Hackathon 2026
 - Play: https://www.reddit.com/r/real_or_fake_sub/ — open today's post
 - App listing: https://developers.reddit.com/apps/real-or-fake-sub
 - Code: https://github.com/Velt89/real-or-fake-sub
-- Video: https://youtu.be/5B0eHuuYWu8
+- Video: https://youtu.be/lD7iAAvXYIo
 
 ## Judges start here — how to play
 
@@ -142,7 +142,7 @@ player commits all 8.
   fewer than 200 members). Judging scores the demo link — open today's
   post. Dec 1 demo post (archive scoring now):
   https://www.reddit.com/r/real_or_fake_sub/comments/1y9u24h/real_or_fake_sub_20261201_8_subs_real_or_invented/
-- Video: https://youtu.be/5B0eHuuYWu8
+- Video: https://youtu.be/lD7iAAvXYIo
 - Code: https://github.com/Velt89/real-or-fake-sub
 - Do NOT submit the app for publishing — upload + playtest only, per
   the hackathon rules.
