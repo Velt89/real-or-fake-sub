@@ -35,7 +35,7 @@ DAY_RE = re.compile(r"^## Day (\d+)")
 # must not contain "|" — the first "|" after each field is its delimiter,
 # so the groups settle on the real field boundaries.
 ROW_RE = re.compile(
-    r"^\|\s*(\d+)\s*\|\s*(r/[A-Za-z0-9_]+)\s*\|\s*(REAL|FAKE)\s*\|\s*(warm-up|core|boss)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(VERIFIED-SEARCH|SEARCH-NO-HIT|UNVERIFIED)\s*\|$"
+    r"^\|\s*(\d+)\s*\|\s*(r/[A-Za-z0-9_]+)\s*\|\s*(REAL|FAKE)\s*\|\s*(warm-up|core|boss)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(LIVE-VERIFIED-2026-12-06|VERIFIED-SEARCH|SEARCH-NO-HIT|UNVERIFIED)\s*\|$"
 )
 
 
@@ -119,6 +119,9 @@ def main() -> int:
         return 1
 
     all_days = [days[d] for d in range(1, 21)]
+    live_verified = sum(
+        1 for d in all_days for c in d if c["verification"] == "LIVE-VERIFIED-2026-12-06"
+    )
     verified = sum(1 for d in all_days for c in d if c["verification"] == "VERIFIED-SEARCH")
     no_hit = sum(1 for d in all_days for c in d if c["verification"] == "SEARCH-NO-HIT")
     unverified = sum(1 for d in all_days for c in d if c["verification"] == "UNVERIFIED")
@@ -129,17 +132,21 @@ def main() -> int:
     OUT.write_text(
         "// GENERATED from ../content/bank.md — do not edit by hand.\n"
         "// Regenerate with: python3 scripts/generate-bank.py\n"
-        "// Verification status is data, not a claim: VERIFIED-SEARCH means a web\n"
-        "// search named it as a subreddit; SEARCH-NO-HIT means an exact-name search\n"
-        "// returned nothing (NOT proof it does not exist); UNVERIFIED means not\n"
-        "// individually checked. Live Reddit verification is still required\n"
-        "// before submit, including a Dec 8 re-check.\n"
+        "// Verification status is data, not a claim: LIVE-VERIFIED-2026-12-06\n"
+        "// means the name was checked live on Reddit on Dec 6, 2026 (REAL exists\n"
+        "// and is publicly viewable; FAKE exact name does not exist). Older\n"
+        "// tokens: VERIFIED-SEARCH means a web search named it as a subreddit;\n"
+        "// SEARCH-NO-HIT means an exact-name search returned nothing (NOT proof\n"
+        "// it does not exist); UNVERIFIED means not individually checked. A Dec 8\n"
+        "// live re-check remains scheduled before the Dec 9 deadline.\n"
         "// Facts: every card carries a fact. FAKE facts are final-draft call-outs\n"
-        "// of the invented premise. REAL facts starting with \"PENDING-GROUNDING:\"\n"
-        "// are placeholders awaiting live grounding — factText() serves a generic\n"
-        "// fallback line for them, so placeholders never reach players.\n"
+        "// of the invented premise. REAL facts are grounded in the live-verified\n"
+        "// topic lines; any fact still starting with \"PENDING-GROUNDING:\" is a\n"
+        "// placeholder — factText() serves a generic fallback line for it, so\n"
+        "// placeholders never reach players.\n"
         f"// Counts at generation: 160 cards, 80 REAL / 80 FAKE, "
-        f"{verified} VERIFIED-SEARCH, {no_hit} SEARCH-NO-HIT, {unverified} UNVERIFIED, "
+        f"{live_verified} LIVE-VERIFIED-2026-12-06, {verified} VERIFIED-SEARCH, "
+        f"{no_hit} SEARCH-NO-HIT, {unverified} UNVERIFIED, "
         f"{pending_facts} PENDING-GROUNDING facts.\n"
         "import type { BankCard } from './game.ts';\n\n"
         f"export const BANK: BankCard[][] = {body};\n",
@@ -151,8 +158,8 @@ def main() -> int:
             "serve the generic fallback line until live grounding lands."
         )
     print(
-        f"OK: 160 cards, 80 REAL / 80 FAKE, {verified} VERIFIED-SEARCH, "
-        f"{no_hit} SEARCH-NO-HIT, {unverified} UNVERIFIED, "
+        f"OK: 160 cards, 80 REAL / 80 FAKE, {live_verified} LIVE-VERIFIED-2026-12-06, "
+        f"{verified} VERIFIED-SEARCH, {no_hit} SEARCH-NO-HIT, {unverified} UNVERIFIED, "
         f"{pending_facts} PENDING-GROUNDING facts -> {OUT.relative_to(ROOT)}"
     )
     return 0

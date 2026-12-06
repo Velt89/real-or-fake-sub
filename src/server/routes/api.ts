@@ -126,6 +126,7 @@ const parseGuessRequest = (value: unknown): GuessRequest | null => {
 const isVerificationStatus = (
   value: unknown
 ): value is VerificationStatus =>
+  value === 'LIVE-VERIFIED-2026-12-06' ||
   value === 'VERIFIED-SEARCH' ||
   value === 'SEARCH-NO-HIT' ||
   value === 'UNVERIFIED';

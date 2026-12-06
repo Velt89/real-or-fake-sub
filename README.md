@@ -69,24 +69,25 @@ a counting-proof varying split, and a crowd percentage on every card.
 - Descriptions are 8–14 words, same tone for real and fake, no member
   counts, no giveaways. Fake names follow real naming patterns; real
   subs are SFW communities.
-- Reveal lines: fake-card reveal facts are written. Real-card reveal
-  lines are honest verdict lines for now; per-card real facts land only
-  once each is grounded against the live community during the live
-  re-verification pass (below). No trivia was invented to fill the gap.
+- Reveal lines: every card has a per-card reveal fact. Real-card facts
+  are grounded in each community's own live description (below) — no
+  trivia was invented to fill gaps.
 - Difficulty calibration is judgement-based (warm-up / core / boss
   assigned by hand). The formal fool-rate gate (30–70% fooled per card)
   has not been playtested at scale, so no 30–70% claim is made.
-
-<!-- FINAL EDIT AFTER LIVE VERIFICATION: replace the paragraph below with the final live-verification results (date, method, counts, any cards swapped/removed) once the Dec 6–8 live Reddit re-verification completes. Do not claim "live-verified" until those results are in hand. -->
-- Verification status (interim, Dec 6, 2026): the bank was verified on
-  Dec 1, 2026 by web search — all 80 REAL cards were named as a
-  subreddit by an independent web source; all 80 FAKE cards returned no
-  hit on an exact-name web search. **A search no-hit is not proof a
-  subreddit does not exist**, and direct reddit.com fetches were blocked
-  in the build environment. A live Reddit re-verification of all 160
-  cards is in progress (Dec 6–8), including re-checking that no fake
-  has since been created and no real has died. This paragraph will be
-  replaced with the final results when that pass completes.
+- Verification status (live, Dec 6, 2026): all 160 names were checked
+  directly on Reddit (signed in; every REAL opened at its About page,
+  every FAKE opened by exact name). 155 of 160 held. Five had flipped
+  since the Dec 1 web-search verification and were swapped the same
+  day for live-verified replacements of the same verdict and
+  difficulty: r/IsThisADonkey (banned) → r/ProperAnimalNames,
+  r/POAMCDBAMC (not found) → r/ihadastroke, r/MadeMeFrown (exists) →
+  r/CompetitiveDusting, r/UndesiredPaths (exists) →
+  r/MidnightFridgeRaiders, r/ReverseCooking (banned) →
+  r/TinyLaddersForSquirrels. All 80 real-card reveal facts were then
+  grounded in the live communities' own descriptions. A second full
+  live re-check runs on Dec 8, before the submission deadline, because
+  communities can be created, banned, or made private at any time.
 
 ## Tech
 

@@ -7,7 +7,10 @@
 export type Difficulty = 'warm-up' | 'core' | 'boss';
 
 export type VerificationStatus =
-  'VERIFIED-SEARCH' | 'SEARCH-NO-HIT' | 'UNVERIFIED';
+  | 'LIVE-VERIFIED-2026-12-06'
+  | 'VERIFIED-SEARCH'
+  | 'SEARCH-NO-HIT'
+  | 'UNVERIFIED';
 
 /**
  * How a round counts:
