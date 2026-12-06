@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { showToast } from '@devvit/web/client';
+import {
+  isGuessResponse,
+  isInitResponse,
+  isPracticeResponse,
+  isRecord,
+} from '../../shared/api';
 import type {
   GuessResponse,
   InitResponse,
@@ -12,6 +18,16 @@ type GameState = {
   error: string | null;
 };
 
+/**
+ * Submit outcome for the UI: exactly one of result/error is set. The
+ * error string is shown inline next to a Retry button (guesses are
+ * preserved), so a failed submit never loses the player's calls.
+ */
+export type SubmitOutcome = {
+  result: GuessResponse | null;
+  error: string | null;
+};
+
 export const useGame = () => {
   const [state, setState] = useState<GameState>({
     init: null,
@@ -19,73 +35,76 @@ export const useGame = () => {
     error: null,
   });
 
-  const loadInit = useCallback(async () => {
-    setState((prev) => ({ ...prev, loading: true, error: null }));
+  // Fetch only — no setState here, so the mount effect can subscribe to
+  // the result instead of setting state synchronously inside the effect.
+  const fetchInit = useCallback(async (): Promise<GameState> => {
     try {
       const res = await fetch('/api/init');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data: InitResponse = await res.json();
-      if (data.type !== 'init') throw new Error('Unexpected response');
-      setState({ init: data, loading: false, error: null });
+      const data: unknown = await res.json();
+      if (!isInitResponse(data)) throw new Error('Unexpected response');
+      return { init: data, loading: false, error: null };
     } catch (err) {
       console.error('Failed to init game', err);
-      setState((prev) => ({
-        ...prev,
+      return {
+        init: null,
         loading: false,
         error: 'Could not load today’s game. Try again.',
-      }));
+      };
     }
   }, []);
 
+  const loadInit = useCallback(async () => {
+    setState((prev) => ({ ...prev, loading: true, error: null }));
+    const next = await fetchInit();
+    setState((prev) =>
+      next.init ? next : { ...prev, loading: false, error: next.error }
+    );
+  }, [fetchInit]);
+
   useEffect(() => {
-    const init = async () => {
-      setState((prev) => ({ ...prev, loading: true, error: null }));
-      try {
-        const res = await fetch('/api/init');
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data: InitResponse = await res.json();
-        if (data.type !== 'init') throw new Error('Unexpected response');
-        setState({ init: data, loading: false, error: null });
-      } catch (err) {
-        console.error('Failed to init game', err);
-        setState((prev) => ({
-          ...prev,
-          loading: false,
-          error: 'Could not load today’s game. Try again.',
-        }));
-      }
+    let cancelled = false;
+    void fetchInit().then((next) => {
+      if (!cancelled) setState(next);
+    });
+    return () => {
+      cancelled = true;
     };
-    void init();
-  }, []);
+  }, [fetchInit]);
 
   const submitGuesses = useCallback(
     async (
       guesses: boolean[],
       practice: boolean,
       practiceId?: string
-    ): Promise<GuessResponse | null> => {
+    ): Promise<SubmitOutcome> => {
       try {
         const res = await fetch('/api/guess', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ guesses, practice, practiceId }),
         });
-        const data = await res.json();
+        const data: unknown = await res.json();
         if (!res.ok) {
           const message =
-            typeof data?.message === 'string'
+            isRecord(data) && typeof data.message === 'string'
               ? data.message
               : `HTTP ${res.status}`;
-          void showToast(message);
-          return null;
+          return { result: null, error: message };
         }
-        return data as GuessResponse;
+        if (!isGuessResponse(data)) {
+          return {
+            result: null,
+            error: 'Unexpected response from the server. Try again.',
+          };
+        }
+        return { result: data, error: null };
       } catch (err) {
         console.error('Failed to submit guesses', err);
-        void showToast(
-          'Could not submit — check your connection and try again.'
-        );
-        return null;
+        return {
+          result: null,
+          error: 'Could not submit — check your connection and try again.',
+        };
       }
     },
     []
@@ -96,7 +115,9 @@ export const useGame = () => {
       try {
         const res = await fetch('/api/practice');
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as PracticeResponse;
+        const data: unknown = await res.json();
+        if (!isPracticeResponse(data)) throw new Error('Unexpected response');
+        return data;
       } catch (err) {
         console.error('Failed to load practice', err);
         void showToast('Could not load a practice round.');

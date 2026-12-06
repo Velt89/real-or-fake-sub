@@ -2,21 +2,24 @@ import './index.css';
 
 import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { shareText } from '../shared/game';
-import type { GuessResponse, PracticeResponse } from '../shared/api';
+import {
+  CARDS_PER_DAY,
+  nextBadgeProgress,
+  playModeFor,
+  shareTextForMode,
+} from '../shared/game';
+import type { GuessResponse, PlayMode, PracticeResponse } from '../shared/api';
 import type { PublicCard } from '../shared/game';
 import { useGame } from './hooks/useGame';
 
 type Phase =
   | { name: 'playing'; practice: boolean; practiceId?: string }
+  | { name: 'review'; practice: boolean; practiceId?: string }
   | { name: 'revealing'; result: GuessResponse; step: number }
   | { name: 'summary'; result: GuessResponse };
 
-const DIFFICULTY_LABEL: Record<PublicCard['difficulty'], string> = {
-  'warm-up': 'Warm-up',
-  core: 'Core',
-  boss: 'Boss',
-};
+const FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#d93900]/50';
 
 export const App = () => {
   const {
@@ -35,8 +38,8 @@ export const App = () => {
   const [index, setIndex] = useState(0);
   const [guesses, setGuesses] = useState<boolean[]>([]);
   const [practiceCards, setPracticeCards] = useState<PublicCard[] | null>(null);
-  const [practiceId, setPracticeId] = useState<string | undefined>(undefined);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   if (loading || !init) {
     return (
@@ -50,7 +53,7 @@ export const App = () => {
               {error}
             </p>
             <button
-              className="cursor-pointer rounded-full bg-[#d93900] px-5 py-2 font-bold text-white"
+              className={`cursor-pointer rounded-full bg-[#d93900] px-5 py-2 font-bold text-white ${FOCUS_RING}`}
               onClick={() => void reload()}
             >
               Retry
@@ -72,27 +75,55 @@ export const App = () => {
       ? { name: 'summary', result: init.previous }
       : { name: 'playing', practice: false });
 
-  const isPractice = activePhase.name === 'playing' && activePhase.practice;
+  const isPractice =
+    (activePhase.name === 'playing' || activePhase.name === 'review') &&
+    activePhase.practice;
+  const currentPracticeId =
+    activePhase.name === 'playing' || activePhase.name === 'review'
+      ? activePhase.practiceId
+      : undefined;
   const cards: PublicCard[] =
     isPractice && practiceCards ? practiceCards : init.cards;
   const card = cards[index];
   const total = cards.length;
 
+  // The mode this round will count as (server decides authoritatively;
+  // this mirrors it for banners and copy before the result returns).
+  const expectedMode: PlayMode = playModeFor({
+    practice: isPractice,
+    isArchive: init.isArchive,
+    loggedIn: init.loggedIn,
+  });
+
+  const bannerForMode = (mode: PlayMode): string | null => {
+    if (mode === 'archive') {
+      return `Archive set — ${init.date}. Play today’s post to build your streak.`;
+    }
+    if (mode === 'guest') return 'Guest round — log in to save your streak';
+    if (mode === 'practice') {
+      return 'Practice round — unscored, streak untouched.';
+    }
+    return null;
+  };
+  const modeBanner = bannerForMode(expectedMode);
+
+  const resetRound = () => {
+    setGuesses([]);
+    setIndex(0);
+    setSubmitError(null);
+  };
+
   const startPractice = async () => {
     const data: PracticeResponse | null = await loadPractice();
     if (!data) return;
     setPracticeCards(data.cards);
-    setPracticeId(data.practiceId);
-    setGuesses([]);
-    setIndex(0);
+    resetRound();
     setPhase({ name: 'playing', practice: true, practiceId: data.practiceId });
   };
 
   const startDaily = () => {
     setPracticeCards(null);
-    setPracticeId(undefined);
-    setGuesses([]);
-    setIndex(0);
+    resetRound();
     if (init.alreadyPlayed && init.previous) {
       setPhase({ name: 'summary', result: init.previous });
     } else {
@@ -100,19 +131,64 @@ export const App = () => {
     }
   };
 
-  const answer = async (value: boolean) => {
+  const answer = (value: boolean) => {
     if (!card || submitting) return;
+    // Hard guard: a round is exactly 8 calls, never more.
+    if (guesses.length >= CARDS_PER_DAY) return;
     const next = [...guesses, value];
     setGuesses(next);
+    setSubmitError(null);
     if (next.length < total) {
       setIndex(index + 1);
       return;
     }
-    setSubmitting(true);
-    const result = await submitGuesses(next, isPractice, practiceId);
-    setSubmitting(false);
-    if (result) setPhase({ name: 'revealing', result, step: 0 });
+    // All 8 calls made: review before anything is submitted or revealed.
+    setPhase({
+      name: 'review',
+      practice: isPractice,
+      ...(currentPracticeId !== undefined
+        ? { practiceId: currentPracticeId }
+        : {}),
+    });
   };
+
+  const flipCall = (i: number) => {
+    setGuesses(guesses.map((g, j) => (j === i ? !g : g)));
+    setSubmitError(null);
+  };
+
+  const submitReview = async () => {
+    if (submitting || guesses.length !== CARDS_PER_DAY) return;
+    setSubmitting(true);
+    const outcome = await submitGuesses(
+      guesses,
+      isPractice,
+      currentPracticeId
+    );
+    setSubmitting(false);
+    if (outcome.result) {
+      setSubmitError(null);
+      setPhase({ name: 'revealing', result: outcome.result, step: 0 });
+    } else {
+      // Stay on the review screen with the calls intact; Retry resubmits
+      // the same 8.
+      setSubmitError(
+        outcome.error ??
+          'Could not submit — check your connection and try again.'
+      );
+    }
+  };
+
+  const banner = modeBanner ? (
+    <div className="w-full max-w-sm rounded-2xl bg-amber-100 px-4 py-3 text-center dark:bg-amber-900">
+      <p className="font-bold text-gray-900 dark:text-white">{modeBanner}</p>
+      {expectedMode === 'archive' && !init.loggedIn && (
+        <p className="mt-1 text-sm text-gray-700 dark:text-gray-200">
+          Guest play — log in to save your streak on today’s set.
+        </p>
+      )}
+    </div>
+  ) : null;
 
   if (activePhase.name === 'revealing') {
     const { result, step } = activePhase;
@@ -144,13 +220,16 @@ export const App = () => {
             {reveal.isReal ? 'REAL' : 'FAKE'} — {reveal.fact}
           </p>
           <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-            {reveal.fooledPct === null
-              ? 'No crowd data yet — you are one of the first.'
-              : `${reveal.fooledPct}% of players were fooled by this one.`}
+            {result.mode === 'practice'
+              ? 'Practice round — crowd scores count scored plays only.'
+              : reveal.fooledPct === null
+                ? 'Early days — not enough players yet for a crowd score.'
+                : `${reveal.fooledPct}% of players were fooled by this one.`}
           </p>
         </div>
         <button
-          className="cursor-pointer rounded-full bg-[#d93900] px-6 py-3 font-bold text-white"
+          className={`cursor-pointer rounded-full bg-[#d93900] px-6 py-3 font-bold text-white ${FOCUS_RING}`}
+          aria-label={last ? 'See my score' : 'Next reveal'}
           onClick={() =>
             last
               ? setPhase({ name: 'summary', result })
@@ -165,14 +244,15 @@ export const App = () => {
 
   if (activePhase.name === 'summary') {
     const { result } = activePhase;
-    const share = shareText(
+    const share = shareTextForMode(
       result.correct,
-      result.practice ? 0 : result.streak,
+      result.mode,
+      result.streak,
       result.date
     );
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-white px-6 py-8 dark:bg-gray-900">
-        <p className="text-2xl font-bold text-gray-900 dark:text-white">
+      <div className="flex min-h-screen flex-col items-center gap-4 bg-white px-6 py-8 dark:bg-gray-900">
+        <p className="text-center text-2xl font-bold text-gray-900 dark:text-white">
           {result.perfect
             ? '🏆 Sleuth Supreme — 8/8!'
             : `${result.score}/${result.reveals.length} — nice sleuthing`}
@@ -183,22 +263,45 @@ export const App = () => {
         >
           {result.correct.map((ok) => (ok ? '✅' : '❌')).join('')}
         </p>
-        {!result.practice && (
-          <p className="text-center text-gray-600 dark:text-gray-300">
-            Streak: {result.streak} day{result.streak === 1 ? '' : 's'}
-            {result.badge ? ` · Badge: ${result.badge}` : ''}
-            {result.bestStreak > result.streak
-              ? ` · Best: ${result.bestStreak}`
-              : ''}
-          </p>
+        {result.mode === 'scored' && (
+          <>
+            <p className="text-center text-gray-600 dark:text-gray-300">
+              Streak: {result.streak} day{result.streak === 1 ? '' : 's'}
+              {result.badge ? ` · Badge: ${result.badge}` : ''}
+              {result.bestStreak > result.streak
+                ? ` · Best: ${result.bestStreak}`
+                : ''}
+            </p>
+            <p className="text-center font-bold text-gray-700 dark:text-gray-200">
+              {nextBadgeProgress(result.streak)}
+            </p>
+          </>
         )}
-        {result.practice && (
+        {result.mode === 'practice' && (
           <p className="text-center text-gray-600 dark:text-gray-300">
             Practice round — unscored, streak untouched.
           </p>
         )}
+        {result.mode === 'guest' && (
+          <p className="text-center text-gray-600 dark:text-gray-300">
+            Guest round — log in to save your streak.
+          </p>
+        )}
+        {result.mode === 'archive' && (
+          <>
+            <p className="text-center text-gray-600 dark:text-gray-300">
+              Archive set — {result.date}. Play today’s post to build your
+              streak.
+            </p>
+            {!init.loggedIn && (
+              <p className="text-center text-gray-600 dark:text-gray-300">
+                Guest play — log in to save your streak.
+              </p>
+            )}
+          </>
+        )}
         <button
-          className="cursor-pointer rounded-full bg-[#d93900] px-6 py-3 font-bold text-white"
+          className={`cursor-pointer rounded-full bg-[#d93900] px-6 py-3 font-bold text-white ${FOCUS_RING}`}
           onClick={() => void copyShare(share)}
         >
           Copy result to share
@@ -206,30 +309,135 @@ export const App = () => {
         <p className="text-center text-sm text-gray-500 dark:text-gray-400">
           Which one fooled you? Tell us in the comments.
         </p>
+        <div className="flex w-full max-w-sm flex-col gap-2 text-left">
+          <p className="text-center font-bold text-gray-900 dark:text-white">
+            Your 8 reveals
+          </p>
+          {result.reveals.map((r) => (
+            <div
+              key={r.name}
+              className="rounded-xl bg-gray-100 px-4 py-3 dark:bg-gray-800"
+            >
+              <p className="font-bold text-gray-900 dark:text-white">
+                <span
+                  className={
+                    r.correct
+                      ? 'text-green-700 dark:text-green-400'
+                      : 'text-red-700 dark:text-red-400'
+                  }
+                >
+                  {r.correct ? '✓' : '✕'}
+                </span>{' '}
+                {r.name} — {r.isReal ? 'REAL' : 'FAKE'}
+              </p>
+              <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
+                {r.fact}
+              </p>
+            </div>
+          ))}
+        </div>
         <div className="flex gap-3">
           <button
-            className="cursor-pointer rounded-full bg-gray-200 px-5 py-2 font-bold text-gray-900 dark:bg-gray-700 dark:text-white"
+            className={`cursor-pointer rounded-full bg-gray-200 px-5 py-2 font-bold text-gray-900 dark:bg-gray-700 dark:text-white ${FOCUS_RING}`}
             onClick={() => void startPractice()}
           >
             Practice again
           </button>
-          {!result.practice && (
-            <button
-              className="cursor-pointer rounded-full bg-gray-200 px-5 py-2 font-bold text-gray-900 dark:bg-gray-700 dark:text-white"
-              onClick={() => {
-                setPhase(null);
-                void reload();
-              }}
-            >
-              Back to today
-            </button>
-          )}
+          <button
+            className={`cursor-pointer rounded-full bg-gray-200 px-5 py-2 font-bold text-gray-900 dark:bg-gray-700 dark:text-white ${FOCUS_RING}`}
+            onClick={() => {
+              if (result.mode === 'practice') {
+                startDaily();
+                return;
+              }
+              resetRound();
+              setPracticeCards(null);
+              setPhase(null);
+              void reload();
+            }}
+          >
+            {result.mode === 'practice'
+              ? 'Back to today’s set'
+              : result.mode === 'archive'
+                ? 'Play archive set again'
+                : result.mode === 'guest'
+                  ? 'Play again'
+                  : 'Back to today'}
+          </button>
         </div>
-        {!result.practice && (
+        {result.mode !== 'practice' && (
           <p className="text-center text-sm text-gray-500 dark:text-gray-400">
-            New set tomorrow. Come back for your streak.
+            New set daily at 13:00 UTC.
           </p>
         )}
+      </div>
+    );
+  }
+
+  if (activePhase.name === 'review') {
+    return (
+      <div className="flex min-h-screen flex-col items-center gap-4 bg-white px-6 py-8 dark:bg-gray-900">
+        <p className="text-2xl font-bold text-gray-900 dark:text-white">
+          Your 8 calls
+        </p>
+        {banner}
+        <p className="max-w-sm text-center text-sm text-gray-500 dark:text-gray-400">
+          Tap a call to flip it. Nothing is revealed until you lock in.
+        </p>
+        <div className="flex w-full max-w-sm flex-col gap-2">
+          {cards.map((c, i) => {
+            const chosen = guesses[i] ?? false;
+            return (
+              <button
+                key={c.name}
+                aria-pressed={chosen}
+                aria-label={`Flip call for ${c.name}, currently ${chosen ? 'REAL' : 'FAKE'}`}
+                onClick={() => flipCall(i)}
+                className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl bg-gray-100 px-4 py-3 text-left dark:bg-gray-800 ${FOCUS_RING}`}
+              >
+                <span className="font-bold break-words text-gray-900 dark:text-white">
+                  {c.name}
+                </span>
+                <span
+                  className={`shrink-0 font-bold ${
+                    chosen
+                      ? 'text-green-700 dark:text-green-400'
+                      : 'text-red-700 dark:text-red-400'
+                  }`}
+                >
+                  {chosen ? '✓ REAL' : '✕ FAKE'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        {submitError && (
+          <div
+            role="alert"
+            className="w-full max-w-sm rounded-2xl bg-red-100 px-4 py-3 text-center dark:bg-red-900"
+          >
+            <p className="font-bold text-gray-900 dark:text-white">
+              {submitError}
+            </p>
+            <p className="mt-1 text-sm text-gray-700 dark:text-gray-200">
+              Your 8 calls are saved here — try again when you are ready.
+            </p>
+            <button
+              className={`mt-2 cursor-pointer rounded-full bg-[#d93900] px-5 py-2 font-bold text-white disabled:opacity-50 ${FOCUS_RING}`}
+              disabled={submitting}
+              onClick={() => void submitReview()}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        <button
+          className={`cursor-pointer rounded-full bg-[#d93900] px-6 py-3 font-bold text-white disabled:opacity-50 ${FOCUS_RING}`}
+          disabled={submitting || guesses.length !== CARDS_PER_DAY}
+          onClick={() => void submitReview()}
+        >
+          {submitting ? 'Locking in…' : 'Lock in my 8 calls'}
+        </button>
       </div>
     );
   }
@@ -242,9 +450,28 @@ export const App = () => {
         <span>
           CARD {index + 1} OF {total}
         </span>
-        <span>{DIFFICULTY_LABEL[card.difficulty].toUpperCase()}</span>
-        {!isPractice && init.loggedIn && <span>🔥 {init.streak}</span>}
+        {expectedMode === 'scored' && <span>🔥 {init.streak}</span>}
       </div>
+      <div
+        className="flex items-center gap-1.5"
+        role="img"
+        aria-label={`Card ${index + 1} of ${total}`}
+      >
+        {cards.map((c, i) => (
+          <span
+            key={c.name}
+            aria-hidden="true"
+            className={`h-2.5 w-2.5 rounded-full ${
+              i < guesses.length
+                ? 'bg-[#d93900]'
+                : i === index
+                  ? 'scale-125 border-2 border-[#d93900] bg-transparent'
+                  : 'bg-gray-300 dark:bg-gray-600'
+            }`}
+          />
+        ))}
+      </div>
+      {banner}
       <p className="text-center text-2xl font-bold break-words text-gray-900 dark:text-white">
         {card.name}
       </p>
@@ -252,38 +479,28 @@ export const App = () => {
         {card.description}
       </p>
       <p className="text-center text-sm text-gray-500 dark:text-gray-400">
-        Real community — or invented? No undo, no hints.
+        Real community — or invented? You can change your calls before you
+        lock in.
       </p>
       <div className="flex w-full max-w-sm flex-col gap-3">
         <button
-          className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl bg-green-600 px-6 py-4 text-xl font-bold text-white disabled:opacity-50"
-          onClick={() => void answer(true)}
-          disabled={submitting}
+          className={`flex cursor-pointer items-center justify-center gap-2 rounded-2xl bg-green-600 px-6 py-4 text-xl font-bold text-white ${FOCUS_RING}`}
+          aria-label={`Answer REAL for ${card.name}`}
+          onClick={() => answer(true)}
         >
           ✓ REAL
         </button>
         <button
-          className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl bg-red-600 px-6 py-4 text-xl font-bold text-white disabled:opacity-50"
-          onClick={() => void answer(false)}
-          disabled={submitting}
+          className={`flex cursor-pointer items-center justify-center gap-2 rounded-2xl bg-red-600 px-6 py-4 text-xl font-bold text-white ${FOCUS_RING}`}
+          aria-label={`Answer FAKE for ${card.name}`}
+          onClick={() => answer(false)}
         >
           ✕ FAKE
         </button>
       </div>
-      {submitting && (
-        <p className="text-gray-500 dark:text-gray-400">
-          Checking your answers…
-        </p>
-      )}
-      {!init.loggedIn && !isPractice && (
-        <p className="max-w-sm text-center text-sm text-gray-500 dark:text-gray-400">
-          You are logged out: your score will not be saved. Play in Practice, or
-          log in to Reddit to keep your streak.
-        </p>
-      )}
       {!isPractice && (
         <button
-          className="cursor-pointer text-sm font-bold text-[#d93900] underline"
+          className={`cursor-pointer text-sm font-bold text-[#d93900] underline ${FOCUS_RING}`}
           onClick={() => void startPractice()}
         >
           Switch to Practice (unscored)
@@ -291,7 +508,7 @@ export const App = () => {
       )}
       {isPractice && (
         <button
-          className="cursor-pointer text-sm font-bold text-[#d93900] underline"
+          className={`cursor-pointer text-sm font-bold text-[#d93900] underline ${FOCUS_RING}`}
           onClick={() => startDaily()}
         >
           Back to today’s set

@@ -9,6 +9,12 @@ Rules enforced here, not silently fixed:
 - split per day is 3, 4 or 5 real
 - difficulty order per day is 2 warm-up / 4 core / 2 boss
 - every description 8-14 words (fails loudly otherwise — polish bank.md, do not pad here)
+- every card carries a non-empty Fact (fails loudly on an empty fact).
+  REAL facts starting with "PENDING-GROUNDING:" are placeholders awaiting
+  live grounding: they are counted and warned about, never failed, and the
+  server's factText() fallback keeps them away from players. A FAKE fact
+  still marked PENDING-GROUNDING fails — fake facts are final-draft copy.
+  Neither descriptions nor facts may contain a "|" character (table syntax).
 
 The generated file carries each card's verification status so the server
 can refuse to serve UNVERIFIED cards as verified content; see bank.ts.
@@ -23,8 +29,13 @@ BANK_MD = ROOT.parent / "content" / "bank.md"
 OUT = ROOT / "src" / "shared" / "bank.ts"
 
 DAY_RE = re.compile(r"^## Day (\d+)")
+# Columns: # | Name | Real/Fake | Difficulty | Description | Fact | Verification
+# Groups:  1=number, 2=name, 3=REAL/FAKE, 4=difficulty, 5=description,
+#          6=fact, 7=verification. Description and fact are non-greedy and
+# must not contain "|" — the first "|" after each field is its delimiter,
+# so the groups settle on the real field boundaries.
 ROW_RE = re.compile(
-    r"^\|\s*(\d+)\s*\|\s*(r/[A-Za-z0-9_]+)\s*\|\s*(REAL|FAKE)\s*\|\s*(warm-up|core|boss)\s*\|\s*(.+?)\s*\|\s*(VERIFIED-SEARCH|SEARCH-NO-HIT|UNVERIFIED)\s*\|$"
+    r"^\|\s*(\d+)\s*\|\s*(r/[A-Za-z0-9_]+)\s*\|\s*(REAL|FAKE)\s*\|\s*(warm-up|core|boss)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(VERIFIED-SEARCH|SEARCH-NO-HIT|UNVERIFIED)\s*\|$"
 )
 
 
@@ -43,13 +54,16 @@ def main() -> int:
             continue
         row = ROW_RE.match(line)
         if row and current_day is not None:
-            _, name, real_fake, difficulty, description, verification = row.groups()
+            _, name, real_fake, difficulty, description, fact, verification = (
+                row.groups()
+            )
             days[current_day].append(
                 {
                     "name": name,
                     "isReal": real_fake == "REAL",
                     "difficulty": difficulty,
-                    "description": description,
+                    "description": description.strip(),
+                    "fact": fact.strip(),
                     "verification": verification,
                 }
             )
@@ -68,10 +82,10 @@ def main() -> int:
         total_real += real_count
         if real_count not in (3, 4, 5):
             errors.append(f"day {day_no}: split {real_count} real, must be 3/4/5")
-        # DESIGN v2: in difficulty order — 2 warm-up, 4 core, 2 boss.
-        # (The v1 bank interleaved boss at #5; the content pass reordered
-        # those days to the strict slot order. Predictability of the last
-        # two slots is a known design trade-off, left as specified.)
+        # Storage order per day: 2 warm-up, 4 core, 2 boss. Play order is
+        # different: dailyCards() keeps the warm-ups first and shuffles
+        # the remaining six with a per-date seed, so boss position varies
+        # by day and is never leaked by slot.
         want_order = ["warm-up", "warm-up", "core", "core", "core", "core", "boss", "boss"]
         got_order = [c["difficulty"] for c in cards]
         if got_order != want_order:
@@ -85,6 +99,13 @@ def main() -> int:
                 errors.append(
                     f"day {day_no} {c['name']}: description is {wc} words, must be 8-14: "
                     f"\"{c['description']}\""
+                )
+            if not c["fact"]:
+                errors.append(f"day {day_no} {c['name']}: fact is empty, every card needs a fact")
+            elif not c["isReal"] and c["fact"].startswith("PENDING-GROUNDING:"):
+                errors.append(
+                    f"day {day_no} {c['name']}: FAKE fact is still PENDING-GROUNDING, "
+                    "fake facts are final-draft copy and never need grounding"
                 )
     if total_real != 80:
         errors.append(f"total REAL is {total_real}, must be 80")
@@ -101,6 +122,9 @@ def main() -> int:
     verified = sum(1 for d in all_days for c in d if c["verification"] == "VERIFIED-SEARCH")
     no_hit = sum(1 for d in all_days for c in d if c["verification"] == "SEARCH-NO-HIT")
     unverified = sum(1 for d in all_days for c in d if c["verification"] == "UNVERIFIED")
+    pending_facts = sum(
+        1 for d in all_days for c in d if c["fact"].startswith("PENDING-GROUNDING:")
+    )
     body = json.dumps(all_days, indent=2)
     OUT.write_text(
         "// GENERATED from ../content/bank.md — do not edit by hand.\n"
@@ -110,15 +134,26 @@ def main() -> int:
         "// returned nothing (NOT proof it does not exist); UNVERIFIED means not\n"
         "// individually checked. Live Reddit verification is still required\n"
         "// before submit, including a Dec 8 re-check.\n"
+        "// Facts: every card carries a fact. FAKE facts are final-draft call-outs\n"
+        "// of the invented premise. REAL facts starting with \"PENDING-GROUNDING:\"\n"
+        "// are placeholders awaiting live grounding — factText() serves a generic\n"
+        "// fallback line for them, so placeholders never reach players.\n"
         f"// Counts at generation: 160 cards, 80 REAL / 80 FAKE, "
-        f"{verified} VERIFIED-SEARCH, {no_hit} SEARCH-NO-HIT, {unverified} UNVERIFIED.\n"
+        f"{verified} VERIFIED-SEARCH, {no_hit} SEARCH-NO-HIT, {unverified} UNVERIFIED, "
+        f"{pending_facts} PENDING-GROUNDING facts.\n"
         "import type { BankCard } from './game.ts';\n\n"
         f"export const BANK: BankCard[][] = {body};\n",
         encoding="utf-8",
     )
+    if pending_facts:
+        print(
+            f"WARNING: {pending_facts} REAL facts are PENDING-GROUNDING and will "
+            "serve the generic fallback line until live grounding lands."
+        )
     print(
         f"OK: 160 cards, 80 REAL / 80 FAKE, {verified} VERIFIED-SEARCH, "
-        f"{no_hit} SEARCH-NO-HIT, {unverified} UNVERIFIED -> {OUT.relative_to(ROOT)}"
+        f"{no_hit} SEARCH-NO-HIT, {unverified} UNVERIFIED, "
+        f"{pending_facts} PENDING-GROUNDING facts -> {OUT.relative_to(ROOT)}"
     )
     return 0
 

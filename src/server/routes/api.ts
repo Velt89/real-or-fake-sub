@@ -6,19 +6,30 @@ import {
   badgeForStreak,
   CARDS_PER_DAY,
   dailyCards,
+  factText,
   fooledPct,
   isValidGuess,
   nextStreak,
+  playModeFor,
+  practiceSet,
   scoreGuesses,
   toPublicCard,
   utcDateString,
 } from '../../shared/game';
-import type { BankCard, RevealCard } from '../../shared/game';
+import type { BankCard, RevealCard, VerificationStatus } from '../../shared/game';
+import {
+  isBadge,
+  isDifficulty,
+  isPlayMode,
+  isRecord,
+  isRevealCard,
+} from '../../shared/api';
 import type {
   ErrorResponse,
   GuessRequest,
   GuessResponse,
   InitResponse,
+  PlayMode,
   PracticeResponse,
 } from '../../shared/api';
 
@@ -27,16 +38,16 @@ import type {
  * without it, today (UTC, server clock) is the day. Pinning means an old
  * post still shows its own day's set instead of silently changing.
  */
-const resolveDate = (): string => {
-  const pinned = context.postData as { date?: unknown } | undefined;
+const resolveDate = (today: string): string => {
+  const pinned: unknown = context.postData;
   if (
-    pinned &&
+    isRecord(pinned) &&
     typeof pinned.date === 'string' &&
     /^\d{4}-\d{2}-\d{2}$/.test(pinned.date)
   ) {
     return pinned.date;
   }
-  return utcDateString(new Date());
+  return today;
 };
 
 const crowdKey = (date: string): string => `crowd:${date}`;
@@ -64,13 +75,142 @@ const buildReveals = (
     isReal: card.isReal,
     correct: correct[i] ?? false,
     fooledPct: crowd[i] ?? null,
-    // Honest verdict line, not invented trivia. Per-card fun facts are a
-    // known polish gap (see README) — never fabricate a "fact".
-    fact: card.isReal
-      ? 'Real — this community exists on Reddit.'
-      : 'Fake — invented for this game.',
+    // factText returns the card's grounded fact when present and never
+    // surfaces placeholder facts; otherwise the honest verdict line.
+    fact: factText(card),
   }));
   return { reveals, correct };
+};
+
+/**
+ * Score a daily set without touching Redis: guest and archive rounds
+ * read crowd stats but write no play/streak/best/last/crowd records.
+ */
+const unscoredResult = async (
+  date: string,
+  cards: BankCard[],
+  guesses: boolean[],
+  mode: 'guest' | 'archive'
+): Promise<GuessResponse> => {
+  const score = scoreGuesses(cards, guesses);
+  const crowd = await readCrowd(date, cards);
+  const { reveals, correct } = buildReveals(cards, guesses, crowd);
+  return {
+    type: 'guess',
+    date,
+    score,
+    correct,
+    reveals,
+    streak: 0,
+    bestStreak: 0,
+    badge: null,
+    perfect: score === CARDS_PER_DAY,
+    mode,
+    practice: false,
+  };
+};
+
+const parseGuessRequest = (value: unknown): GuessRequest | null => {
+  if (!isRecord(value)) return null;
+  if (!isValidGuess(value.guesses)) return null;
+  if (typeof value.practice !== 'boolean') return null;
+  const practiceId = value.practiceId;
+  if (practiceId !== undefined && typeof practiceId !== 'string') return null;
+  return {
+    guesses: value.guesses,
+    practice: value.practice,
+    ...(practiceId !== undefined ? { practiceId } : {}),
+  };
+};
+
+const isVerificationStatus = (
+  value: unknown
+): value is VerificationStatus =>
+  value === 'VERIFIED-SEARCH' ||
+  value === 'SEARCH-NO-HIT' ||
+  value === 'UNVERIFIED';
+
+const isBankCard = (value: unknown): value is BankCard =>
+  isRecord(value) &&
+  typeof value.name === 'string' &&
+  typeof value.isReal === 'boolean' &&
+  isDifficulty(value.difficulty) &&
+  typeof value.description === 'string' &&
+  isVerificationStatus(value.verification) &&
+  (value.fact === undefined || typeof value.fact === 'string');
+
+/** Parse a stored practice set; null when missing or malformed. */
+const parseStoredCards = (raw: string): BankCard[] | null => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== CARDS_PER_DAY) return null;
+  const cards: BankCard[] = [];
+  for (const item of parsed) {
+    if (!isBankCard(item)) return null;
+    cards.push(item);
+  }
+  return cards;
+};
+
+/**
+ * Parse a stored scored result. Records written before PlayMode existed
+ * have no `mode`; they were all scored plays, so default accordingly.
+ */
+const parseStoredGuess = (raw: string): GuessResponse | null => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || parsed.type !== 'guess') return null;
+  const date = parsed.date;
+  const score = parsed.score;
+  const streak = parsed.streak;
+  const bestStreak = parsed.bestStreak;
+  const badge = parsed.badge;
+  const perfect = parsed.perfect;
+  if (typeof date !== 'string' || typeof score !== 'number') return null;
+  if (typeof streak !== 'number' || typeof bestStreak !== 'number') {
+    return null;
+  }
+  if (!isBadge(badge) || typeof perfect !== 'boolean') return null;
+  if (!Array.isArray(parsed.correct) || !Array.isArray(parsed.reveals)) {
+    return null;
+  }
+  const correct: boolean[] = [];
+  for (const entry of parsed.correct) {
+    if (typeof entry !== 'boolean') return null;
+    correct.push(entry);
+  }
+  const reveals: RevealCard[] = [];
+  for (const entry of parsed.reveals) {
+    if (!isRevealCard(entry)) return null;
+    reveals.push(entry);
+  }
+  let mode: PlayMode = 'scored';
+  if (isPlayMode(parsed.mode)) {
+    mode = parsed.mode;
+  } else if (parsed.practice === true) {
+    mode = 'practice';
+  }
+  return {
+    type: 'guess',
+    date,
+    score,
+    correct,
+    reveals,
+    streak,
+    bestStreak,
+    badge,
+    perfect,
+    mode,
+    practice: mode === 'practice',
+  };
 };
 
 export const api = new Hono();
@@ -86,7 +226,9 @@ api.get('/init', async (c) => {
       400
     );
   }
-  const date = resolveDate();
+  const today = utcDateString(new Date());
+  const date = resolveDate(today);
+  const isArchive = date !== today;
   const cards = dailyCards(BANK, date);
   try {
     const username = await reddit.getCurrentUsername().catch(() => undefined);
@@ -103,19 +245,19 @@ api.get('/init', async (c) => {
       ]);
       streak = streakRaw ? parseInt(streakRaw, 10) : 0;
       bestStreak = bestRaw ? parseInt(bestRaw, 10) : 0;
-      if (playedRaw) {
+      // Archive posts are always replayable: a play record from when
+      // this date was today must not lock the archive round.
+      if (playedRaw && !isArchive) {
         alreadyPlayed = true;
-        try {
-          previous = JSON.parse(playedRaw) as GuessResponse;
-        } catch {
-          previous = null;
-        }
+        previous = parseStoredGuess(playedRaw);
       }
     }
     return c.json<InitResponse>({
       type: 'init',
       postId,
       date,
+      today,
+      isArchive,
       username: username ?? null,
       loggedIn: Boolean(userId),
       cards: cards.map(toPublicCard),
@@ -146,11 +288,10 @@ api.get('/practice', async (c) => {
       400
     );
   }
-  // Random 8 from the whole bank, shuffled. Answers never leave the server:
-  // the set is stored under a token and scored on submit.
-  const flat = BANK.flat();
-  const shuffled = [...flat].sort(() => Math.random() - 0.5);
-  const cards = shuffled.slice(0, CARDS_PER_DAY);
+  // 8 cards with a 3-5 real split, drawn from the whole bank. Answers
+  // never leave the server: the set is stored under a token and scored
+  // on submit.
+  const cards = practiceSet(BANK, Math.random);
   const practiceId = randomUUID();
   await redis.set(`practice:${practiceId}`, JSON.stringify(cards));
   await redis.expire(`practice:${practiceId}`, 3600);
@@ -172,16 +313,17 @@ api.post('/guess', async (c) => {
       400
     );
   }
-  let body: GuessRequest;
+  let rawBody: unknown;
   try {
-    body = (await c.req.json()) as GuessRequest;
+    rawBody = await c.req.json();
   } catch {
     return c.json<ErrorResponse>(
       { status: 'error', message: 'Invalid JSON body' },
       400
     );
   }
-  if (!isValidGuess(body.guesses)) {
+  const body = parseGuessRequest(rawBody);
+  if (!body) {
     return c.json<ErrorResponse>(
       {
         status: 'error',
@@ -191,8 +333,18 @@ api.post('/guess', async (c) => {
     );
   }
 
+  const today = utcDateString(new Date());
+  const date = resolveDate(today);
+  const isArchive = date !== today;
+  // Precedence: practice > archive > guest > scored.
+  const mode = playModeFor({
+    practice: body.practice,
+    isArchive,
+    loggedIn: Boolean(userId),
+  });
+
   // Practice: unscored, unlimited, no Redis writes except the stored set.
-  if (body.practice) {
+  if (mode === 'practice') {
     if (!body.practiceId) {
       return c.json<ErrorResponse>(
         { status: 'error', message: 'practiceId is required for practice' },
@@ -200,7 +352,8 @@ api.post('/guess', async (c) => {
       );
     }
     const stored = await redis.get(`practice:${body.practiceId}`);
-    if (!stored) {
+    const cards = stored ? parseStoredCards(stored) : null;
+    if (!cards) {
       return c.json<ErrorResponse>(
         {
           status: 'error',
@@ -209,7 +362,6 @@ api.post('/guess', async (c) => {
         400
       );
     }
-    const cards = JSON.parse(stored) as BankCard[];
     const score = scoreGuesses(cards, body.guesses);
     const { reveals, correct } = buildReveals(
       cards,
@@ -218,7 +370,7 @@ api.post('/guess', async (c) => {
     );
     return c.json<GuessResponse>({
       type: 'guess',
-      date: resolveDate(),
+      date,
       score,
       correct,
       reveals,
@@ -226,29 +378,39 @@ api.post('/guess', async (c) => {
       bestStreak: 0,
       badge: null,
       perfect: score === CARDS_PER_DAY,
+      mode: 'practice',
       practice: true,
     });
   }
 
-  // Scored daily play: login required to save a score and streak.
+  const cards = dailyCards(BANK, date);
+
+  // Guest (logged out, today's post) and archive (old post, anyone):
+  // full scoring and reveals, crowd read-only, zero Redis writes.
+  if (mode === 'guest' || mode === 'archive') {
+    return c.json<GuessResponse>(
+      await unscoredResult(date, cards, body.guesses, mode)
+    );
+  }
+
+  // Scored daily play. playModeFor only returns 'scored' for a logged-in
+  // user on today's post; this guard keeps that invariant explicit.
   if (!userId) {
     return c.json<ErrorResponse>(
       {
         status: 'error',
-        message:
-          'Log in to Reddit to save your score and streak. Practice mode needs no login.',
+        message: 'Log in to Reddit to save your score and streak.',
       },
       401
     );
   }
-  const date = resolveDate();
-  const cards = dailyCards(BANK, date);
   const existing = await redis.get(`play:${userId}:${date}`);
   if (existing) {
     return c.json<ErrorResponse>(
       {
         status: 'error',
-        message: 'You already played today — come back tomorrow.',
+        message:
+          'You already played today — new set daily at 13:00 UTC.',
       },
       409
     );
@@ -257,7 +419,8 @@ api.post('/guess', async (c) => {
   const score = scoreGuesses(cards, body.guesses);
   const correct = cards.map((card, i) => body.guesses[i] === card.isReal);
 
-  // Crowd stats: scored plays only. Practice never pollutes them.
+  // Crowd stats: scored plays only. Guest, archive and practice plays
+  // never pollute them.
   for (let i = 0; i < cards.length; i++) {
     const card = cards[i];
     if (!card) continue;
@@ -289,6 +452,7 @@ api.post('/guess', async (c) => {
     bestStreak,
     badge: badgeForStreak(streak),
     perfect: score === CARDS_PER_DAY,
+    mode: 'scored',
     practice: false,
   };
   await Promise.all([
